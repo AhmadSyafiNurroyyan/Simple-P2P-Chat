@@ -95,24 +95,43 @@ def get_group_list():
 current_key = None
 cipher = None
 
-def set_key(key):
-    global current_key, cipher
-    current_key = key
-    cipher = Fernet(key.encode())
-    print("[KEY SET] Enkripsi aktif")
+def gen_key():
+    return Fernet.generate_key().decode()
 
-def encrypt_message(msg):
+def set_key(key_str):
+    global current_key, cipher
+    try:
+        current_key = key_str
+        cipher = Fernet(key_str.encode())
+        print("[KEY SET] Enkripsi aktif")
+    except Exception as e:
+        current_key = None
+        cipher = None
+        print(f"[ERROR] Gagal set key: {e}")
+
+def show_key():
+    if current_key:
+        print(f"[KEY] {current_key}")
+    else:
+        print("[KEY] Tidak ada key aktif")
+
+def encrypt_message(msg: str) -> bytes:
     if cipher is None:
         return msg.encode()
     return cipher.encrypt(msg.encode())
 
-def decrypt_message(data):
+def decrypt_message(data: bytes):
     if cipher is None:
-        return data.decode()
+        return data.decode(errors="replace")
     try:
         return cipher.decrypt(data).decode()
-    except:
-        print("[ERROR] Pesan masuk gagal didekripsi!")
+    except Exception:
+        try:
+            ctext = data.decode()
+        except:
+            ctext = repr(data)
+        print(f"[ENCRYPTED RECEIVED] {ctext}")
+        print("[ERROR] Gagal mendekripsi pesan (key mungkin salah).")
         return None
 
 def listen_server(port):
@@ -232,7 +251,9 @@ def start_cli():
 
     print("\n>> DEBUGGING COMMANDS:")
     print("  /debug                    # Print semua state (peer, group, encryption)")
+    print("  /genkey                   # Generate encryption key baru")
     print("  /setkey KEY               # Set encryption key")
+    print("  /showkey                  # Tampilkan encryption key aktif")
     print("  /register domain ip       # Register domain ke DNS server")
     print("  /lookup domain            # Lookup domain dari DNS server")
     print("  /add domain port          # Tambah peer ke list")
@@ -256,12 +277,20 @@ def start_cli():
             if cmd[0] == "/debug":
                 debug_print_state()
 
+            elif cmd[0] == "/genkey":
+                new_key = gen_key()
+                print(f"[DEBUG] Generated new key: {new_key}")
+                print("[DEBUG] Use /setkey <key> to activate it")
+
             elif cmd[0] == "/setkey":
                 if len(cmd) < 2:
                     print("[ERROR] Usage: /setkey <key>")
                     continue
                 set_key(cmd[1])
                 print(f"[DEBUG] Encryption key set: {cmd[1][:10]}...{cmd[1][-10:]}")
+
+            elif cmd[0] == "/showkey":
+                show_key()
 
             elif cmd[0] == "/register":
                 if len(cmd) < 3:

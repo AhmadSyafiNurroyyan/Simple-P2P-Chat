@@ -6,7 +6,7 @@ import socket
 
 from p2pChat import (
     dns_register, dns_lookup, dns_deregister,
-    encrypt_message, decrypt_message,
+    encrypt_message, decrypt_message, gen_key, show_key,
     add_peer, get_peer_list, remove_peer, send_direct,
     broadcast, create_group, add_group_member,
     send_group, get_group_list, set_key
@@ -361,7 +361,7 @@ class p2pGUI:
                     if remove_peer(selected):
                         self.add_system_message(f"Peer {selected} removed")
                         messagebox.showinfo("Success", f"✅ {selected} berhasil dihapus!", parent=parent)
-                        refresh_peer_list()  # Refresh setelah remove
+                        refresh_peer_list() 
             else:
                 messagebox.showwarning("Warning", "Please select a peer!", parent=parent)
         
@@ -827,7 +827,7 @@ class p2pGUI:
         """Dialog untuk set encryption key"""
         dialog = tk.Toplevel(self.root)
         dialog.title("Set Encryption Key")
-        dialog.geometry("400x180")
+        dialog.geometry("500x240")
         dialog.transient(self.root)
         
         tk.Label(dialog, text="Set Encryption Key", 
@@ -835,8 +835,15 @@ class p2pGUI:
         
         tk.Label(dialog, text="Enter Fernet Key (44 characters):", 
                 font=("Arial", 9)).pack()
-        key_entry = tk.Entry(dialog, width=45, font=("Arial", 10))
+        key_entry = tk.Entry(dialog, width=50, font=("Arial", 10))
         key_entry.pack(pady=10)
+        
+        def generate_new_key():
+            """Generate key baru dan masukkan ke entry"""
+            new_key = gen_key()
+            key_entry.delete(0, tk.END)
+            key_entry.insert(0, new_key)
+            messagebox.showinfo("Generated", f"New key generated:\\n{new_key[:20]}...", parent=dialog)
         
         def apply_key():
             key = key_entry.get().strip()
@@ -855,12 +862,22 @@ class p2pGUI:
             except Exception as e:
                 messagebox.showerror("Error", f"Invalid key: {e}", parent=dialog)
         
-        tk.Button(dialog, text="SET KEY", 
-                 bg="#F44336", fg="white",
-                 font=("Arial", 11, "bold"),
-                 padx=40, pady=10,
+        btn_frame = tk.Frame(dialog)
+        btn_frame.pack(pady=15)
+        
+        tk.Button(btn_frame, text="🔑 GENERATE KEY", 
+                 bg="#FF9800", fg="white",
+                 font=("Arial", 10, "bold"),
+                 padx=20, pady=10,
                  cursor="hand2",
-                 command=apply_key).pack(pady=15)
+                 command=generate_new_key).pack(side=tk.LEFT, padx=5)
+        
+        tk.Button(btn_frame, text="✓ SET KEY", 
+                 bg="#F44336", fg="white",
+                 font=("Arial", 10, "bold"),
+                 padx=30, pady=10,
+                 cursor="hand2",
+                 command=apply_key).pack(side=tk.LEFT, padx=5)
     
     def show_remove_group_member_dialog(self):
         """Dialog untuk remove member dari group"""
