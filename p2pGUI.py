@@ -9,7 +9,7 @@ from p2pChat import (
     encrypt_message, decrypt_message, gen_key, show_key,
     add_peer, get_peer_list, remove_peer, send_direct,
     broadcast, create_group, add_group_member,
-    send_group, get_group_list, set_key
+    send_group, get_group_list, set_key, handle_group_sync
 )
 
 class p2pGUI:
@@ -26,6 +26,7 @@ class p2pGUI:
         self.my_ip = None
         self.current_chat = None
         self.server_thread = None
+        self.group_windows = {}  
         
         self.setup_main_ui()
         self.show_setup_dialog()
@@ -502,9 +503,9 @@ class p2pGUI:
                 messagebox.showerror("Error", "Enter group name!", parent=parent)
                 return
             
-            result = create_group(group_name)
+            result = create_group(group_name, creator_domain=self.my_domain)
             if result:
-                self.add_system_message(f"[GROUP] {group_name} dibuat")
+                self.add_system_message(f"[GROUP] {group_name} dibuat!")
                 messagebox.showinfo("Success", f"✅ Group {group_name} berhasil dibuat!", parent=parent)
                 group_name_entry.delete(0, tk.END)
                 refresh_group_dropdown()
@@ -524,7 +525,10 @@ class p2pGUI:
             result = add_group_member(group, peer)
             if result:
                 self.add_system_message(f"Added {peer} to {group}")
-                messagebox.showinfo("Success", f"✅ {peer} berhasil ditambahkan ke {group}!", parent=parent)
+                
+                info_msg = f"✅ {peer} berhasil ditambahkan ke {group}!\n\n"
+                
+                messagebox.showinfo("Success", info_msg, parent=parent)
             else:
                 messagebox.showerror("Error", f"Gagal menambahkan {peer} ke {group}!\n\nPastikan peer sudah ditambahkan terlebih dahulu di 'Add Peer'.", parent=parent)
         
@@ -618,7 +622,7 @@ class p2pGUI:
         """Dialog untuk pilih group dan buka window group chat terpisah"""
         dialog = tk.Toplevel(self.root)
         dialog.title("Select Group Chat")
-        dialog.geometry("350x200")
+        dialog.geometry("400x280")
         dialog.transient(self.root)
         
         tk.Label(dialog, text="Select Group to Chat", 
@@ -628,10 +632,35 @@ class p2pGUI:
         group_list = get_group_list()
         group_names = list(group_list.keys()) if group_list else ["No Groups"]
         group_select = ttk.Combobox(dialog, values=group_names, 
-                                    state="readonly", width=30)
+                                    state="readonly", width=35)
         group_select.pack(pady=10)
         if group_names and group_names[0] != "No Groups":
             group_select.current(0)
+        
+        info_label = tk.Label(dialog, text="", 
+                             font=("Arial", 9),
+                             fg="#666",
+                             wraplength=350)
+        info_label.pack(pady=10)
+        
+        def update_group_info():
+            """Update info tentang group yang dipilih"""
+            selected_group = group_select.get()
+            if selected_group and selected_group != "No Groups":
+                members = group_list.get(selected_group, [])
+                member_count = len(members)
+                member_list = ", ".join(members) if members else "No members yet"
+                
+                is_member = self.my_domain in members if self.my_domain else False
+                membership_status = "✓ You are a member" if is_member else "ℹ You are not a member (you can still view)"
+                
+                info_text = f"{membership_status}\n{member_count} member(s): {member_list}"
+                info_label.config(text=info_text)
+            else:
+                info_label.config(text="")
+        
+        group_select.bind("<<ComboboxSelected>>", lambda e: update_group_info())
+        update_group_info()  
         
         def open_group_chat():
             group = group_select.get()
@@ -648,7 +677,7 @@ class p2pGUI:
                  font=("Arial", 11, "bold"),
                  padx=30, pady=10,
                  cursor="hand2",
-                 command=open_group_chat).pack(pady=20)
+                 command=open_group_chat).pack(pady=15)
     
     def create_group_chat_window(self, group_name):
         """Buat window chat terpisah untuk group"""
@@ -657,7 +686,7 @@ class p2pGUI:
         group_win.geometry("400x600")
         group_win.configure(bg="#F0F0F0")
         
-        header_frame = tk.Frame(group_win, bg="#FF5722", height=70)
+        header_frame = tk.Frame(group_win, bg="#FF5722", height=90)
         header_frame.pack(fill=tk.X)
         header_frame.pack_propagate(False)
         
@@ -672,6 +701,12 @@ class p2pGUI:
         member_text = f"{len(members)} members" if members else "No members"
         tk.Label(title_frame, text=member_text, 
                 font=("Arial", 9), 
+                bg="#FF5722", fg="#FFE0B2").pack(anchor=tk.W)
+        
+        is_member = self.my_domain in members if self.my_domain else False
+        status_text = "✓ You are a member" if is_member else "ℹ Viewing only (not a member)"
+        tk.Label(title_frame, text=status_text, 
+                font=("Arial", 8), 
                 bg="#FF5722", fg="#FFE0B2").pack(anchor=tk.W)
         
         chat_frame = tk.Frame(group_win, bg="#FFE0B2")
@@ -715,40 +750,65 @@ class p2pGUI:
         message_entry.bind("<FocusOut>", add_placeholder)
         
         def add_group_message(message, is_sent=True):
-            """Tampilkan pesan di group chat"""
+            """Tampilkan pesan di group chat dengan styling yang sama seperti main chat"""
             chat_display.config(state=tk.NORMAL)
             time_str = datetime.now().strftime("%H:%M")
             
             chat_display.insert(tk.END, "\n")
             if is_sent:
-                chat_display.insert(tk.END, f"                Read  {time_str}\n", "right_info")
-                chat_display.insert(tk.END, f"     {message}     \n", "sent")
+                chat_display.insert(tk.END, f"                               {time_str}  \n", "right_info")
+                chat_display.insert(tk.END, f"   {message}   \n", "sent")
             else:
-                chat_display.insert(tk.END, f"● You\n", "sender")
-                chat_display.insert(tk.END, f"{message}\n", "received")
-                chat_display.insert(tk.END, f"{time_str}\n", "left_info")
+                try:
+                    if message.startswith("[") and "]" in message:
+                        sender_part = message.split("]")[0] + "]"
+                        actual_message = message[len(sender_part):].strip()
+                        sender_name = sender_part.strip("[]")
+                    else:
+                        sender_name = "Unknown"
+                        actual_message = message
+                except:
+                    sender_name = "Unknown"
+                    actual_message = message
+                
+                chat_display.insert(tk.END, f"~ {sender_name}\n", "sender")
+                chat_display.insert(tk.END, f"{actual_message}\n", "received")
+                chat_display.insert(tk.END, f"  {time_str}\n", "left_info")
             chat_display.insert(tk.END, "\n")
-            
+  
             chat_display.tag_config("sent", 
-                                   background="#FF5722", 
-                                   foreground="white",
+                                   background="#DCF8C6",  
+                                   foreground="#000",
                                    justify="right",
-                                   relief=tk.RAISED,
-                                   borderwidth=1)
+                                   relief=tk.SOLID,
+                                   borderwidth=1,
+                                   spacing1=5,
+                                   spacing3=5,
+                                   lmargin1=80,
+                                   lmargin2=80,
+                                   rmargin=10)
             chat_display.tag_config("right_info",
-                                   foreground="#666",
+                                   foreground="#667781",
                                    font=("Arial", 8),
                                    justify="right")
             chat_display.tag_config("sender",
-                                   foreground="#FF5722",
-                                   font=("Arial", 9, "bold"))
+                                   foreground="#667781",
+                                   font=("Arial", 9, "bold"),
+                                   lmargin1=10)
             chat_display.tag_config("received",
                                    background="white",
-                                   relief=tk.RAISED,
-                                   borderwidth=1)
+                                   foreground="#000",
+                                   relief=tk.SOLID,
+                                   borderwidth=1,
+                                   spacing1=5,
+                                   spacing3=5,
+                                   lmargin1=10,
+                                   lmargin2=10,
+                                   rmargin=80)
             chat_display.tag_config("left_info",
-                                   foreground="#666",
-                                   font=("Arial", 8))
+                                   foreground="#667781",
+                                   font=("Arial", 8),
+                                   lmargin1=10)
             
             chat_display.see(tk.END)
             chat_display.config(state=tk.DISABLED)
@@ -759,12 +819,35 @@ class p2pGUI:
             if not message or message == "Enter group message":
                 return
             
+            members = get_group_list().get(group_name, [])
+            is_member = self.my_domain in members if self.my_domain else False
+            
+            if not is_member:
+                response = messagebox.askyesno(
+                    "Not a Member",
+                    f"You are not a member of '{group_name}'.\n\nDo you want to send anyway?\n(Message will be sent to all members)",
+                    parent=group_win
+                )
+                if not response:
+                    return
+            
             try:
-                send_group(group_name, message)
+                sender_name = self.my_domain if self.my_domain else "Unknown"
+                formatted_message = f"[{sender_name}] {message}"
+                
+                send_group(group_name, formatted_message, sender_domain=self.my_domain)
                 add_group_message(message, is_sent=True)
                 message_entry.delete(0, tk.END)
                 add_placeholder(None)
-                self.add_system_message(f"Message sent to group {group_name}")
+            
+                status_msg = f"Message sent to group {group_name} ({len(members)} members)"
+                self.add_system_message(status_msg)
+                
+                chat_display.config(state=tk.NORMAL)
+                chat_display.insert(tk.END, f"\n[SENT TO GROUP] {len(members)} members\n", "system")
+                chat_display.see(tk.END)
+                chat_display.config(state=tk.DISABLED)
+                
             except Exception as e:
                 messagebox.showerror("Error", f"Failed to send: {e}", parent=group_win)
         
@@ -779,13 +862,26 @@ class p2pGUI:
         send_btn.pack(side=tk.RIGHT, padx=10)
         
         chat_display.config(state=tk.NORMAL)
-        chat_display.insert(tk.END, f"\n[SYSTEM] Welcome to group {group_name}\n", "system")
-        chat_display.insert(tk.END, f"[SYSTEM] Members: {', '.join(members) if members else 'No members yet'}\n", "system")
+        chat_display.insert(tk.END, f"\n{'='*50}\n", "system")
+        chat_display.insert(tk.END, f"[SYSTEM] Welcome to group: {group_name}\n", "system")
+        chat_display.insert(tk.END, f"[SYSTEM] Members ({len(members)}): {', '.join(members) if members else 'No members yet'}\n", "system")
+        
+        chat_display.insert(tk.END, f"{'='*50}\n\n", "system")
         chat_display.tag_config("system",
                                foreground="#999",
                                font=("Arial", 9, "italic"),
                                justify="center")
         chat_display.config(state=tk.DISABLED)
+        
+        self.group_windows[group_name] = (group_win, chat_display, add_group_message)
+      
+        def on_group_window_close():
+            if group_name in self.group_windows:
+                del self.group_windows[group_name]
+                print(f"[GROUP WINDOW] Closed {group_name}")
+            group_win.destroy()
+        
+        group_win.protocol("WM_DELETE_WINDOW", on_group_window_close)
     
     def show_broadcast_dialog(self):
         """Dialog untuk broadcast message ke semua peer"""
@@ -992,7 +1088,29 @@ class p2pGUI:
             if data:
                 msg = decrypt_message(data)
                 if msg is not None:
-                    self.add_received_message(msg, addr[0])
+                    if msg.startswith("GROUP_SYNC|"):
+                        handle_group_sync(msg)
+                        self.add_system_message("Group information updated")
+                    elif msg.startswith("[GROUP:"):
+                        try:
+                            group_part = msg.split(']')[0] + ']'  
+                            group_name = group_part.split(':')[1].rstrip(']')
+
+                            rest = msg[len(group_part):].strip()
+                            
+                            print(f"[GROUP MSG RECEIVED] {msg}")
+
+                            if group_name in self.group_windows:
+                                window_data = self.group_windows[group_name]
+                                if window_data and len(window_data) >= 3:
+                                    add_message_func = window_data[2]
+                                    add_message_func(rest, is_sent=False)
+                            else:
+                                print(f"[GROUP MSG] Group window '{group_name}' not open")
+                        except Exception as parse_error:
+                            print(f"[GROUP MSG PARSE ERROR] {parse_error}")
+                    else:
+                        self.add_received_message(msg, addr[0])
         except Exception as e:
             print(f"[HANDLE ERROR] {e}")
         finally:

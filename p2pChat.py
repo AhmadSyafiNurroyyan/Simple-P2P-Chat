@@ -77,17 +77,19 @@ def remove_peer(domain):
         return True
     return False
 
-def create_group(name):
-    group_list[name] = []
-    print(f"[GROUP] {name} dibuat")
+def create_group(name, creator_domain=None):
+    if name in group_list:
+        print(f"[ERROR] Group {name} sudah ada")
+        return False
+    
+    initial_members = [creator_domain] if creator_domain else []
+    group_list[name] = initial_members
+    
+    if creator_domain:
+        print(f"[GROUP] {name} dibuat oleh {creator_domain} (auto-added as member)")
+    else:
+        print(f"[GROUP] {name} dibuat")
     return True
-
-def add_group_member(group, peer):
-    if group in group_list:
-        group_list[group].append(peer)
-        print(f"[GROUP] {peer} ditambahkan ke {group}")
-        return True
-    return False
 
 def get_group_list():
     return group_list.copy()
@@ -145,7 +147,10 @@ def listen_server(port):
         data = conn.recv(4096)
         msg = decrypt_message(data)
         if msg is not None:
-            print(f"\nPesan dari {addr}: {msg}\n>> ", end="")
+            if msg.startswith("GROUP_SYNC|"):
+                handle_group_sync(msg)
+            else:
+                print(f"\nPesan dari {addr}: {msg}\n>> ", end="")
         conn.close()
 
 def send_direct(peer, message):
@@ -168,13 +173,36 @@ def broadcast(message):
     for peer in peer_list:
         send_direct(peer, message)
 
-def create_group(name):
+def create_group(name, creator_domain=None):
     if name in group_list:
         print(f"[ERROR] Group {name} sudah ada")
         return False
-    group_list[name] = []
-    print(f"[GROUP] {name} dibuat")
+    
+    initial_members = [creator_domain] if creator_domain else []
+    group_list[name] = initial_members
+    
+    if creator_domain:
+        print(f"[GROUP] {name} dibuat oleh {creator_domain} (auto-member)")
+    else:
+        print(f"[GROUP] {name} dibuat")
+    
     return True
+
+def sync_group_to_peer(peer, group_name):
+    """Kirim info group ke peer supaya mereka tau group exists"""
+    if peer not in peer_list:
+        return False
+    
+    members = group_list.get(group_name, [])
+    sync_msg = f"GROUP_SYNC|{group_name}|{','.join(members)}"
+    
+    try:
+        send_direct(peer, sync_msg)
+        print(f"[GROUP SYNC] Sent group info '{group_name}' to {peer}")
+        return True
+    except Exception as e:
+        print(f"[GROUP SYNC ERROR] Failed to sync to {peer}: {e}")
+        return False
 
 def add_group_member(group, peer):
     if group not in group_list:
@@ -186,16 +214,92 @@ def add_group_member(group, peer):
     if peer in group_list[group]:
         print(f"[WARNING] {peer} sudah ada di {group}")
         return False
+
     group_list[group].append(peer)
     print(f"[GROUP] {peer} ditambahkan ke {group}")
+    
+    sync_success = sync_group_to_peer(peer, group)
+    
+    if sync_success:
+        print(f"[GROUP SYNC] Successfully synced to {peer}")
+        for member in group_list[group]:
+            if member != peer and member in peer_list:  
+                sync_group_to_peer(member, group)
+    else:
+        print(f"[GROUP SYNC WARNING] Could not sync to {peer}.")
+        print(f"[GROUP SYNC WARNING] Peer {peer} might not have you in their peer list yet.")
+        print(f"[GROUP SYNC WARNING] They won't see the group until they add you back.")
+    
     return True
 
-def send_group(group, message):
+def handle_group_sync(sync_data, sender_domain=None):
+    """Handle GROUP_SYNC message dari peer lain"""
+    try:
+        parts = sync_data.split('|')
+        if len(parts) < 3:
+            return
+        
+        group_name = parts[1]
+        members_str = parts[2]
+        members = members_str.split(',') if members_str else []
+        
+        if sender_domain and sender_domain not in peer_list:
+            print(f"[GROUP SYNC REJECTED] Unknown sender: {sender_domain}")
+            print(f"[GROUP SYNC REJECTED] Add {sender_domain} to peer list first!")
+            return
+        
+        group_list[group_name] = members
+        print(f"[GROUP SYNC RECEIVED] Group '{group_name}' updated with members: {members}")
+        
+        if sender_domain and sender_domain in members and sender_domain not in peer_list:
+            print(f"[GROUP SYNC WARNING] You are in group '{group_name}' but haven't added all members yet.")
+            print(f"[GROUP SYNC WARNING] Add {sender_domain} to fully participate.")
+            
+    except Exception as e:
+        print(f"[GROUP SYNC ERROR] Failed to process sync: {e}")
+
+def send_group(group, message, sender_domain=None):
+    """
+    Send message to all group members
+    
+    Args:
+        group: Group name
+        message: Message to send
+        sender_domain: Domain of sender (to skip sending to self)
+    """
     if group not in group_list:
         print("[ERROR] Grup tidak ditemukan")
         return
-    for peer in group_list[group]:
-        send_direct(peer, f"[GROUP:{group}] {message}")
+    
+    members = group_list[group]
+    if not members:
+        print("[WARNING] Group has no members")
+        return
+    
+    sent_count = 0
+    failed_peers = []
+    
+    for peer in members:
+        if sender_domain and peer == sender_domain:
+            continue
+            
+        if peer not in peer_list:
+            print(f"[WARNING] Skipping {peer} - not in peer list (they haven't added you)")
+            failed_peers.append(peer)
+            continue
+        
+        success = send_direct(peer, f"[GROUP:{group}] {message}")
+        if success:
+            sent_count += 1
+        else:
+            failed_peers.append(peer)
+    
+    if sent_count > 0:
+        print(f"[GROUP SEND] Message sent to {sent_count}/{len(members)} members")
+    
+    if failed_peers:
+        print(f"[GROUP SEND WARNING] Failed to send to: {', '.join(failed_peers)}")
+        print(f"[GROUP SEND WARNING] Make sure these peers have added you to their peer list")
 
 def debug_print_state():
     print("\n" + "="*60)
@@ -246,6 +350,7 @@ def start_cli():
     print("P2P CHAT - DEBUG MODE")
     print("="*60)
     
+    my_domain = input("Masukkan domain untuk node ini: ").strip()
     port = int(input("Masukkan port untuk node ini: "))
     threading.Thread(target=listen_server, args=(port,), daemon=True).start()
 
@@ -362,8 +467,9 @@ def start_cli():
                     if len(cmd) < 3:
                         print("[ERROR] Usage: /group create <groupName>")
                         continue
-                    create_group(cmd[2])
+                    create_group(cmd[2], creator_domain=my_domain)
                     print(f"[DEBUG] Group created: {cmd[2]}")
+                    print(f"[DEBUG] You ({my_domain}) are auto-member")
                     print(f"[DEBUG] Total groups: {len(group_list)}")
                     
                 elif cmd[1] == "add":
